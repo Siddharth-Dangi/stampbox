@@ -1,6 +1,10 @@
 import { serve, type ServerType } from '@hono/node-server';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import type { IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
+import { DemoSimulator } from '../demo/simulator.js';
 import { generateToken, timingSafeTokenEqual } from './crypto.js';
 import { StampBoxDatabase } from './db.js';
 import { ApprovalEngine, DEFAULT_TIMEOUT_SEC, EngineError, MAX_TIMEOUT_SEC } from './engine.js';
@@ -126,8 +130,11 @@ export interface StampBoxAppContext {
   app: Hono;
   db: StampBoxDatabase;
   engine: ApprovalEngine;
+  demo: DemoSimulator;
   sessionToken: string;
   agentToken: string | null;
+  allowedOrigins: ReadonlySet<string>;
+  onDemoStatus: (listener: (running: boolean) => void) => () => void;
   config: {
     host: string;
     port: number;
@@ -172,6 +179,31 @@ export function createStampBoxApp(options: StampBoxServerOptions = {}): StampBox
     defaultTimeoutSec,
     now: options.now,
   });
+  const demo = new DemoSimulator({
+    engine,
+    minIntervalMs: options.demoMinIntervalMs,
+    maxIntervalMs: options.demoMaxIntervalMs,
+  });
+  const demoListeners = new Set<(running: boolean) => void>();
+  const notifyDemoStatus = (running: boolean) => {
+    for (const listener of demoListeners) {
+      try {
+        listener(running);
+      } catch {
+        // Never allow UI notification errors to interrupt control endpoints.
+      }
+    }
+  };
+  const onDemoStatus = (listener: (running: boolean) => void) => {
+    demoListeners.add(listener);
+    return () => {
+      demoListeners.delete(listener);
+    };
+  };
+
+  if (options.demo) {
+    demo.start();
+  }
 
   const app = new Hono();
 
@@ -282,7 +314,7 @@ export function createStampBoxApp(options: StampBoxServerOptions = {}): StampBox
     return c.json({ request });
   });
 
-  app.post('/api/v1/requests/:id/decide', async (c) => {
+  const requireHumanSession = (c: Context): Response | null => {
     const provided = extractBearerToken(c.req.header('authorization'));
     if (!provided) {
       return c.json(
@@ -291,16 +323,76 @@ export function createStampBoxApp(options: StampBoxServerOptions = {}): StampBox
       );
     }
 
-    // Explicit separation of duties: agent tokens may NEVER approve or deny requests.
+    // Explicit separation of duties: agent tokens may NEVER perform human UI actions.
     if (agentToken !== null && timingSafeTokenEqual(provided, agentToken)) {
       return c.json(
-        { error: 'Forbidden: agent submission token cannot decide requests' },
+        { error: 'Forbidden: agent submission token cannot perform human UI actions' },
         403
       );
     }
 
     if (!timingSafeTokenEqual(provided, sessionToken)) {
       return c.json({ error: 'Unauthorized: invalid session bearer token' }, 401);
+    }
+
+    return null;
+  };
+
+  app.get('/api/v1/requests/:id/wait', async (c) => {
+    const rawTimeout = c.req.query('timeout_sec');
+    let maxWaitMs: number | undefined;
+    if (rawTimeout !== undefined) {
+      const parsedSec = Number(rawTimeout);
+      if (!Number.isFinite(parsedSec) || parsedSec <= 0 || parsedSec > MAX_TIMEOUT_SEC) {
+        return c.json(
+          { error: `Invalid timeout_sec: must be between 0 and ${MAX_TIMEOUT_SEC}` },
+          400
+        );
+      }
+      maxWaitMs = parsedSec * 1000;
+    }
+
+    const result = await engine.waitForDecision(c.req.param('id'), {
+      signal: c.req.raw.signal,
+      maxWaitMs,
+    });
+
+    if (result.aborted) {
+      return c.json({ error: 'Client disconnected while waiting' }, 499 as 408);
+    }
+
+    const req = result.request;
+    const approvalHash = req.edited_payload_hash ?? req.payload_hash;
+
+    if (result.timed_out || req.status === 'PENDING') {
+      return c.json(
+        {
+          id: req.id,
+          status: req.status,
+          decision: 'DENIED' as const,
+          reason: 'Wait timeout elapsed (fail-closed)',
+          edited_payload: null,
+          approval_hash: approvalHash,
+          timed_out: true,
+        },
+        408
+      );
+    }
+
+    return c.json({
+      id: req.id,
+      status: req.status,
+      decision: req.effective_decision ?? 'DENIED',
+      reason: req.reason,
+      edited_payload: req.edited_payload,
+      approval_hash: approvalHash,
+    });
+  });
+
+  app.post('/api/v1/requests/:id/decide', async (c) => {
+    const authError = requireHumanSession(c);
+    if (authError) {
+      return authError;
     }
 
     let rawBody: unknown;
@@ -342,6 +434,30 @@ export function createStampBoxApp(options: StampBoxServerOptions = {}): StampBox
     return c.json(verdict);
   });
 
+  app.get('/api/v1/demo/status', (c) => {
+    return c.json({ running: demo.isRunning() });
+  });
+
+  app.post('/api/v1/demo/start', (c) => {
+    const authError = requireHumanSession(c);
+    if (authError) {
+      return authError;
+    }
+    const result = demo.start();
+    notifyDemoStatus(result.running);
+    return c.json(result);
+  });
+
+  app.post('/api/v1/demo/stop', (c) => {
+    const authError = requireHumanSession(c);
+    if (authError) {
+      return authError;
+    }
+    const result = demo.stop();
+    notifyDemoStatus(result.running);
+    return c.json(result);
+  });
+
   app.get('/api/v1/audit', (c) => {
     const format = c.req.query('format') ?? 'json';
     if (format === 'csv') {
@@ -364,6 +480,8 @@ export function createStampBoxApp(options: StampBoxServerOptions = {}): StampBox
   });
 
   const close = () => {
+    demo.stop();
+    demoListeners.clear();
     engine.close();
     db.close();
   };
@@ -372,8 +490,11 @@ export function createStampBoxApp(options: StampBoxServerOptions = {}): StampBox
     app,
     db,
     engine,
+    demo,
     sessionToken,
     agentToken,
+    allowedOrigins,
+    onDemoStatus,
     config: { host, port, lan, defaultTimeoutSec },
     close,
   };
@@ -381,13 +502,29 @@ export function createStampBoxApp(options: StampBoxServerOptions = {}): StampBox
 
 export interface RunningStampBoxServer extends StampBoxAppContext {
   server: ServerType;
+  wss: WebSocketServer;
   url: string;
+  wsUrl: string;
+}
+
+function rejectUpgrade(socket: Duplex, status: number, message: string): void {
+  if (!socket.destroyed) {
+    socket.write(
+      `HTTP/1.1 ${status} ${message}\r\n` +
+        'Connection: close\r\n' +
+        'Content-Type: text/plain; charset=utf-8\r\n' +
+        `Content-Length: ${Buffer.byteLength(message)}\r\n\r\n` +
+        message
+    );
+    socket.destroy();
+  }
 }
 
 export async function startStampBoxServer(
   options: StampBoxServerOptions = {}
 ): Promise<RunningStampBoxServer> {
   const ctx = createStampBoxApp(options);
+  const isLoopback = isLoopbackHost(ctx.config.host);
 
   const server = await new Promise<ServerType>((resolve, reject) => {
     const srv = serve(
@@ -401,14 +538,109 @@ export async function startStampBoxServer(
     srv.once('error', reject);
   });
 
+  const wss = new WebSocketServer({ noServer: true });
+
+  const broadcast = (message: unknown) => {
+    const serialized = JSON.stringify(message);
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(serialized);
+      }
+    }
+  };
+
+  const unsubscribeEngine = ctx.engine.subscribe((event) => {
+    broadcast({
+      type: `request.${event.type}`,
+      request: event.request,
+      audit_entry: event.audit_entry,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  const unsubscribeDemo = ctx.onDemoStatus((running) => {
+    broadcast({
+      type: 'demo.status',
+      running,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  wss.on('connection', (ws) => {
+    ws.send(
+      JSON.stringify({
+        type: 'queue.snapshot',
+        requests: ctx.engine.listRequests(),
+        demo_running: ctx.demo.isRunning(),
+        timestamp: new Date().toISOString(),
+      })
+    );
+  });
+
+  // Explicitly enforce Host, Origin, and sessionToken checks on raw HTTP upgrade requests.
+  server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    } catch {
+      rejectUpgrade(socket, 400, 'Bad Request');
+      return;
+    }
+
+    if (parsedUrl.pathname !== '/api/v1/ws') {
+      rejectUpgrade(socket, 404, 'Not Found');
+      return;
+    }
+
+    if (isLoopback && !isAllowedHostHeader(req.headers.host)) {
+      rejectUpgrade(socket, 403, 'Forbidden');
+      return;
+    }
+
+    if (!isAllowedOrigin(req.headers.origin, ctx.allowedOrigins)) {
+      rejectUpgrade(socket, 403, 'Forbidden');
+      return;
+    }
+
+    const headerToken = extractBearerToken(req.headers.authorization);
+    const queryToken = parsedUrl.searchParams.get('token');
+    const providedToken = headerToken ?? queryToken;
+
+    if (!providedToken) {
+      rejectUpgrade(socket, 401, 'Unauthorized');
+      return;
+    }
+
+    if (ctx.agentToken !== null && timingSafeTokenEqual(providedToken, ctx.agentToken)) {
+      rejectUpgrade(socket, 403, 'Forbidden');
+      return;
+    }
+
+    if (!timingSafeTokenEqual(providedToken, ctx.sessionToken)) {
+      rejectUpgrade(socket, 401, 'Unauthorized');
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
+
   const addr = server.address();
   const actualPort = typeof addr === 'object' && addr !== null ? addr.port : ctx.config.port;
   const hostForUrl = ctx.config.host.includes(':') && !ctx.config.host.startsWith('[')
     ? `[${ctx.config.host}]`
     : ctx.config.host;
   const url = `http://${hostForUrl}:${actualPort}`;
+  const wsUrl = `ws://${hostForUrl}:${actualPort}/api/v1/ws`;
 
   const close = () => {
+    unsubscribeEngine();
+    unsubscribeDemo();
+    for (const client of wss.clients) {
+      client.terminate();
+    }
+    wss.close();
     server.close();
     ctx.close();
   };
@@ -417,7 +649,9 @@ export async function startStampBoxServer(
     ...ctx,
     config: { ...ctx.config, port: actualPort },
     server,
+    wss,
     url,
+    wsUrl,
     close,
   };
 }

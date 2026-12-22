@@ -115,6 +115,12 @@ export interface StampBoxServerOptions {
   agentToken?: string;
   /** Additional explicitly trusted Origin values (exact origin match). */
   allowedOrigins?: string[];
+  /** Auto-start the zero-config demo simulator on boot. */
+  demo?: boolean;
+  /** Optional override for demo simulator min spacing in ms (default 6000). */
+  demoMinIntervalMs?: number;
+  /** Optional override for demo simulator max spacing in ms (default 12000). */
+  demoMaxIntervalMs?: number;
   /** Custom clock for deterministic testing. */
   now?: () => Date;
 }

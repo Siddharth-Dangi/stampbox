@@ -74,6 +74,10 @@ export class ApprovalEngine {
     };
   }
 
+  public get listenerCount(): number {
+    return this.listeners.size;
+  }
+
   private emit(event: ApprovalEvent): void {
     for (const listener of this.listeners) {
       try {
@@ -276,6 +280,80 @@ export class ApprovalEngine {
       throw new NotFoundError(`Approval request not found: ${id}`);
     }
     return request;
+  }
+
+  /**
+   * Wait until the specified approval request transitions out of PENDING,
+   * the optional signal aborts, or maxWaitMs elapses.
+   * Always cleans up event listeners and timers immediately on completion/abort.
+   */
+  public async waitForDecision(
+    id: string,
+    options: { signal?: AbortSignal; maxWaitMs?: number } = {}
+  ): Promise<{ request: ApprovalRequest; aborted: boolean; timed_out: boolean }> {
+    const initial = this.getRequest(id);
+    if (initial.status !== 'PENDING') {
+      return { request: initial, aborted: false, timed_out: false };
+    }
+
+    const expiresMs = Date.parse(initial.expires_at);
+    if (Number.isNaN(expiresMs) || this.now().getTime() >= expiresMs) {
+      const expired = this.expireRequest(id);
+      return {
+        request: expired?.request ?? this.getRequest(id),
+        aborted: false,
+        timed_out: false,
+      };
+    }
+
+    if (options.signal?.aborted) {
+      return { request: initial, aborted: true, timed_out: false };
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: NodeJS.Timeout | undefined;
+
+      const unsubscribe = this.subscribe((event) => {
+        if (event.request.id === id && event.request.status !== 'PENDING') {
+          finish(event.request, false, false);
+        }
+      });
+
+      const onAbort = () => {
+        const current = this.db.getRequestById(id) ?? initial;
+        finish(current, true, false);
+      };
+
+      const finish = (request: ApprovalRequest, aborted: boolean, timedOut: boolean) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        unsubscribe();
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        if (options.signal) {
+          options.signal.removeEventListener('abort', onAbort);
+        }
+        resolve({ request, aborted, timed_out: timedOut });
+      };
+
+      if (options.signal) {
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      if (options.maxWaitMs !== undefined && Number.isFinite(options.maxWaitMs)) {
+        const bounded = Math.max(0, Math.min(options.maxWaitMs, 2_147_483_647));
+        timer = setTimeout(() => {
+          const current = this.db.getRequestById(id) ?? initial;
+          finish(current, false, true);
+        }, bounded);
+        timer.unref?.();
+      }
+    });
   }
 
   public listRequests(status?: ApprovalStatus): ApprovalRequest[] {
