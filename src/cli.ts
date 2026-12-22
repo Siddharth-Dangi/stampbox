@@ -128,9 +128,8 @@ async function main(): Promise<void> {
       agentToken,
     });
 
-    process.stderr.write(`StampBox server listening on ${running.url}\n`);
+    process.stderr.write(`StampBox desk URL: ${running.url}/#token=${encodeURIComponent(running.sessionToken)}\n`);
     process.stderr.write(`WebSocket stream: ${running.wsUrl}\n`);
-    process.stderr.write(`Session token: ${running.sessionToken}\n`);
     if (demo) {
       process.stderr.write('Demo mode: ACTIVE\n');
     }

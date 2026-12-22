@@ -1,7 +1,10 @@
 import { serve, type ServerType } from '@hono/node-server';
 import { Hono, type Context } from 'hono';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
+import { dirname, extname, join, resolve } from 'node:path';
 import type { Duplex } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { DemoSimulator } from '../demo/simulator.js';
@@ -9,6 +12,22 @@ import { generateToken, timingSafeTokenEqual } from './crypto.js';
 import { StampBoxDatabase } from './db.js';
 import { ApprovalEngine, DEFAULT_TIMEOUT_SEC, EngineError, MAX_TIMEOUT_SEC } from './engine.js';
 import type { ApprovalStatus, StampBoxServerOptions } from './types.js';
+
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
+const DEFAULT_WEB_DIR = resolve(MODULE_DIR, '..', 'web');
+
+const STATIC_MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+};
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -477,6 +496,57 @@ export function createStampBoxApp(options: StampBoxServerOptions = {}): StampBox
   app.get('/api/v1/audit/verify', (c) => {
     const result = engine.verifyAuditChain();
     return c.json(result);
+  });
+
+  // Serve bundled Vite UI (dist/web/) safely when built — never intercepts /api/*
+  app.get('*', (c) => {
+    if (c.req.path.startsWith('/api/')) {
+      return c.json({ error: 'Not found' }, 404);
+    }
+    if (isLoopback && !isAllowedHostHeader(c.req.header('host'))) {
+      return c.json({ error: 'Forbidden: non-loopback Host header rejected' }, 403);
+    }
+    if (!existsSync(DEFAULT_WEB_DIR)) {
+      return c.text('StampBox UI not built yet. Run npm run build:web.', 404);
+    }
+
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(c.req.path);
+    } catch {
+      return c.text('Bad Request', 400);
+    }
+    if (decodedPath.includes('\0')) {
+      return c.text('Bad Request', 400);
+    }
+
+    const relative = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
+    const candidate = resolve(DEFAULT_WEB_DIR, relative);
+    if (candidate !== DEFAULT_WEB_DIR && !candidate.startsWith(`${DEFAULT_WEB_DIR}/`)) {
+      return c.text('Forbidden', 403);
+    }
+
+    let targetFile = candidate;
+    if (!existsSync(targetFile) || !statSync(targetFile).isFile()) {
+      const indexFile = join(DEFAULT_WEB_DIR, 'index.html');
+      if (!existsSync(indexFile)) {
+        return c.text('Not Found', 404);
+      }
+      targetFile = indexFile;
+    }
+
+    const ext = extname(targetFile).toLowerCase();
+    const contentType = STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
+    const body = readFileSync(targetFile);
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'Content-Type': contentType,
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'no-referrer',
+      },
+    });
   });
 
   const close = () => {

@@ -11,8 +11,11 @@
     "stampbox": "./dist/cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build:server": "tsc -p tsconfig.json",
+    "build:web": "vite build",
+    "build": "npm run build:server && npm run build:web",
+    "dev:web": "vite",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -20,13 +23,19 @@
     "@hono/node-server": "^2.1.13",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "hono": "^4.10.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
     "ws": "^8.23.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
+    "@types/react": "^18.3.33",
+    "@types/react-dom": "^18.3.7",
     "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^4.7.0",
     "typescript": "^5.7.2",
+    "vite": "^6.4.6",
     "vitest": "^5.1.2"
   }
 }
