@@ -10,7 +10,7 @@ npx stampbox --demo
 
 > **100% local · Zero cloud dependencies · Zero API keys required · Zero silent config edits**
 
-![StampBox demo GIF — drop your 10-second capture at docs/demo.gif](docs/demo.gif)
+![StampBox demo — sunlit pixel post-office approval desk](docs/demo.gif)
 
 ---
 
