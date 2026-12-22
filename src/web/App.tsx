@@ -236,10 +236,17 @@ export const App: FC = () => {
         setConnectOpen(false);
         return;
       }
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
       const target = event.target as HTMLElement | null;
       const inField =
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.getAttribute('contenteditable') === 'true');
       if (inField || auditOpen || connectOpen || !token) {
         return;
       }
@@ -458,6 +465,9 @@ export const App: FC = () => {
             </span>
             <span className="shortcut-item">
               <kbd className="kbd-key">E</kbd> EDIT ARGS
+            </span>
+            <span className="shortcut-item">
+              <kbd className="kbd-key">SPACE</kbd> DIFF
             </span>
           </div>
         </section>

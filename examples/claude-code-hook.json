@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "STAMPBOX_URL=http://127.0.0.1:4242 npx --yes stampbox hook-bridge --event PreToolUse",
+            "timeout": 190
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "Bash|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "STAMPBOX_URL=http://127.0.0.1:4242 npx --yes stampbox hook-bridge --event PermissionRequest",
+            "timeout": 190
+          }
+        ]
+      }
+    ]
+  }
+}

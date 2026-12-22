@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
 import {
   generateClaudeHookConfig,
   writeClaudeHookConfig,
@@ -7,6 +8,63 @@ import {
 } from './integrations/claude-hook.js';
 import { DEFAULT_STAMPBOX_URL, runStampBoxMcpStdio } from './mcp/server.js';
 import { startStampBoxServer } from './server/index.js';
+
+function openBrowser(url: string): void {
+  const platform = process.platform;
+  let cmd: string;
+  let args: string[];
+
+  if (platform === 'darwin') {
+    cmd = 'open';
+    args = [url];
+  } else if (platform === 'win32') {
+    cmd = 'cmd';
+    args = ['/c', 'start', '', url];
+  } else {
+    cmd = 'xdg-open';
+    args = [url];
+  }
+
+  try {
+    const child = spawn(cmd, args, {
+      stdio: 'ignore',
+      detached: true,
+    });
+    child.on('error', () => {
+      // Headless or missing opener must never crash StampBox.
+    });
+    child.unref();
+  } catch {
+    // Ignore opener failures gracefully.
+  }
+}
+
+function printHelp(): void {
+  process.stdout.write(`StampBox — Vintage pixel post-office HITL approval desk
+
+Usage:
+  stampbox [start] [options]       Start local approval desk (127.0.0.1:4242)
+  stampbox --demo [--no-open]      Launch instant Demo Mode with 5 live scenarios
+  stampbox mcp [options]           Run MCP stdio server exposing request_approval
+  stampbox hook [--print|--write]  Generate safe Claude Code hook JSON (never mutates by default)
+  stampbox hook-bridge [options]   Read Claude Code hook JSON on stdin, fail closed on error
+
+Options:
+  --port <port>                    HTTP port (default: 4242)
+  --host <host>                    Bind host (default: 127.0.0.1)
+  --lan                            Explicitly allow non-loopback bind (requires strong token)
+  --demo                           Auto-start realistic demo request stream
+  --open / --no-open               Auto-open browser (default: on interactive non-CI TTY)
+  --timeout <sec>                  Fail-closed timeout in seconds (default: 180)
+  --db <path>                      SQLite database path (default: :memory:)
+  --event <PreToolUse|PermissionRequest>  Claude Code hook event name
+  --settings <path>                Override settings.json path for explicit --write
+  --url <url>                      StampBox URL for mcp / hook-bridge
+  --agent-token <token>            Optional separate submission token
+  --session-token <token>          Override human UI session bearer token
+  -h, --help                       Show this help message
+`);
+}
 
 function getFlagValue(args: string[], flag: string): string | undefined {
   const index = args.indexOf(flag);
@@ -62,6 +120,10 @@ function parseHookEvent(raw: string | undefined): ClaudeHookEvent {
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
+  if (hasFlag(args, '--help') || hasFlag(args, '-h')) {
+    printHelp();
+    return;
+  }
   const subcommand = args[0] && !args[0].startsWith('-') ? args[0] : 'start';
 
   if (subcommand === 'mcp') {
@@ -112,6 +174,10 @@ async function main(): Promise<void> {
     const port = parsePort(getFlagValue(args, '--port'), 4242);
     const lan = hasFlag(args, '--lan');
     const demo = hasFlag(args, '--demo');
+    const noOpen = hasFlag(args, '--no-open');
+    const explicitOpen = hasFlag(args, '--open');
+    const shouldOpen =
+      !noOpen && (explicitOpen || (Boolean(process.stdout.isTTY) && !process.env.CI));
     const defaultTimeoutSec = parseTimeoutSec(getFlagValue(args, '--timeout'), 180);
     const dbPath = getFlagValue(args, '--db') ?? ':memory:';
     const sessionToken = getFlagValue(args, '--session-token') ?? process.env.STAMPBOX_SESSION_TOKEN;
@@ -128,10 +194,14 @@ async function main(): Promise<void> {
       agentToken,
     });
 
-    process.stderr.write(`StampBox desk URL: ${running.url}/#token=${encodeURIComponent(running.sessionToken)}\n`);
+    const deskUrl = `${running.url}/#token=${encodeURIComponent(running.sessionToken)}`;
+    process.stderr.write(`StampBox desk URL: ${deskUrl}\n`);
     process.stderr.write(`WebSocket stream: ${running.wsUrl}\n`);
     if (demo) {
       process.stderr.write('Demo mode: ACTIVE\n');
+    }
+    if (shouldOpen) {
+      openBrowser(deskUrl);
     }
 
     const shutdown = () => {

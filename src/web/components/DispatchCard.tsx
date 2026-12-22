@@ -63,20 +63,35 @@ export const DispatchCard: FC<DispatchCardProps> = ({
     return () => window.clearInterval(timer);
   }, [request?.id, request?.status]);
 
-  // Keyboard shortcut 'E' toggles edit arguments mode
+  // Keyboard shortcuts: 'E' toggles edit args mode, 'Space' toggles Payload Diff Drawer
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
       const target = event.target as HTMLElement | null;
       const inField =
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.getAttribute('contenteditable') === 'true');
       if (inField || !request || request.status !== 'PENDING') {
         return;
       }
-      if (event.key.toLowerCase() === 'e') {
+      const key = event.key.toLowerCase();
+      if (key === 'e') {
         event.preventDefault();
         setDiffOpen(true);
         setEditMode((prev) => !prev);
+      } else if (
+        (event.code === 'Space' || event.key === ' ') &&
+        target?.tagName !== 'BUTTON' &&
+        target?.tagName !== 'A'
+      ) {
+        event.preventDefault();
+        setDiffOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);

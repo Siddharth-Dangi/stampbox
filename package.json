@@ -10,8 +10,33 @@
   "bin": {
     "stampbox": "./dist/cli.js"
   },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    "examples"
+  ],
+  "keywords": [
+    "ai-agents",
+    "hitl",
+    "human-in-the-loop",
+    "mcp",
+    "claude-code",
+    "approval",
+    "pixel-art",
+    "security"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Siddharth-Dangi/stampbox.git"
+  },
+  "homepage": "https://github.com/Siddharth-Dangi/stampbox#readme",
+  "bugs": {
+    "url": "https://github.com/Siddharth-Dangi/stampbox/issues"
+  },
   "scripts": {
-    "build:server": "tsc -p tsconfig.json",
+    "build:server": "tsc -p tsconfig.json && node -e \"import('node:fs').then(f => f.chmodSync('dist/cli.js', 0o755))\"",
     "build:web": "vite build",
     "build": "npm run build:server && npm run build:web",
     "dev:web": "vite",

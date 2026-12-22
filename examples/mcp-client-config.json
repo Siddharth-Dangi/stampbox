@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "stampbox": {
+      "command": "npx",
+      "args": ["--yes", "stampbox", "mcp", "--url", "http://127.0.0.1:4242"],
+      "env": {
+        "STAMPBOX_URL": "http://127.0.0.1:4242"
+      }
+    }
+  }
+}

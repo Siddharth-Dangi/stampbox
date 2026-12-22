@@ -14,7 +14,20 @@ import { ApprovalEngine, DEFAULT_TIMEOUT_SEC, EngineError, MAX_TIMEOUT_SEC } fro
 import type { ApprovalStatus, StampBoxServerOptions } from './types.js';
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_WEB_DIR = resolve(MODULE_DIR, '..', 'web');
+function resolveDefaultWebDir(): string {
+  const siblingWeb = resolve(MODULE_DIR, '..', 'web');
+  const builtWeb = resolve(MODULE_DIR, '..', '..', 'dist', 'web');
+  // Compiled runtime: dist/server/index.js -> dist/web
+  if (existsSync(join(siblingWeb, 'assets')) && existsSync(join(siblingWeb, 'index.html'))) {
+    return siblingWeb;
+  }
+  // Source runtime (e.g. Vitest importing src/server/index.ts): serve built dist/web
+  if (existsSync(join(builtWeb, 'index.html'))) {
+    return builtWeb;
+  }
+  return siblingWeb;
+}
+const DEFAULT_WEB_DIR = resolveDefaultWebDir();
 
 const STATIC_MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
